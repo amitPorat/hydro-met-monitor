@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hydro-Met Forecast</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+/* Layout: one-screen tool. Header strip with counts, map on the left, station list on the right (stacks under the map on phones). */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --ink:#16242c; --muted:#5d6f79; --line:#d5dde1;
+  --sea:#cfe3ee; --land:#f4f1e8; --land2:#e6e6e0; --basin:#b9c6c2;
+  --ok:#0d6fb8; --stale:#d98a00; --off:#8a969c; --accent:#0d6fb8; --diver:#c9302c; --diver2:#ea8f8a; --stream:#5f9fd4; --obs:#2f6f93; --fc:#8a4fc7;
+  --font-display:"IBM Plex Sans Condensed","Arial Narrow",Arial,sans-serif;
+  --font-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
+  --font-num:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --bg:#0f171b; --panel:#17232a; --ink:#e6eef1; --muted:#93a4ad; --line:#2b3a42;
+    --sea:#0e2a3a; --land:#27322f; --land2:#1e2729; --basin:#42524f;
+    --ok:#4db2f5; --stale:#f0ac2e; --off:#7d8a91; --accent:#4db2f5; --diver:#f0625a; --diver2:#f9b3ae; --stream:#3d7fb3; --obs:#7fb9dc; --fc:#b895ee;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0f171b; --panel:#17232a; --ink:#e6eef1; --muted:#93a4ad; --line:#2b3a42;
+  --sea:#0e2a3a; --land:#27322f; --land2:#1e2729; --basin:#42524f;
+  --ok:#4db2f5; --stale:#f0ac2e; --off:#7d8a91; --accent:#4db2f5; --diver:#f0625a; --diver2:#f9b3ae; --stream:#3d7fb3; --obs:#7fb9dc; --fc:#b895ee;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--font-body);font-size:14px;line-height:1.4;display:flex;flex-direction:column}
+/* Top bar: four cells on the same columns as the screen below it, so each map's layer switches sit exactly above that map.
+   title | meteorology layers | hydrology layers | data times.  Every layer is switched on and off here, nowhere else. */
+header{display:grid;grid-template-columns:250px minmax(0,1fr) minmax(0,1fr) 300px;border-bottom:1px solid var(--line);background:var(--panel)}
+.hcell{padding:8px 12px;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:5px}
+.hcell + .hcell{border-left:1px solid var(--line)}
+.hk{font-family:var(--font-display);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+h1{font-family:var(--font-display);font-weight:600;font-size:20px;margin:0;letter-spacing:.01em;text-wrap:balance}
+.upd{color:var(--muted);font-size:12.5px;line-height:1.5}
+.upd b{color:var(--ink);font-family:var(--font-num);font-weight:500}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;cursor:pointer}
+.chip[aria-pressed="false"]{opacity:.45}
+.chip:focus-visible,.row:focus-visible,#find:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.chip b{font-family:var(--font-num);font-weight:500}
+.dot{width:10px;height:10px;border-radius:50%;flex:none;border:2px solid var(--off);background:transparent}
+.dot.ok{background:var(--ok);border-color:var(--ok)}
+.dot.stale{background:var(--stale);border-color:var(--stale)}
+.tip .note{margin:6px 0 2px;padding:5px 7px;border-left:3px solid var(--stale);background:rgba(217,138,0,.10);font-size:12px;line-height:1.35;white-space:normal}
+.tip .note small{display:block;opacity:.7;margin-top:2px}
+.hasnote{color:var(--stale);font-weight:600}
+.qv.lv{color:var(--muted,#6b7780)}
+.dot.novalue{border-color:var(--off);background:transparent}
+.dot.silent{border-color:var(--off);border-style:dotted}
+.dot.nofeed{background:var(--off);border-color:var(--off)}
+.dot.diver{background:var(--diver);border-color:var(--diver)}
+.dot.diver_s{background:var(--diver2);border-color:var(--diver2)}
+/* split screen, left to right: meteorology side bar | meteorology map | hydrology map | hydrology side bar (station list).
+   The two maps are exactly the same size. */
+main{flex:1;min-height:0;display:grid;grid-template-columns:250px minmax(0,1fr) minmax(0,1fr) 300px}
+#map,#metwrap{min-height:0;min-width:0;background:var(--sea);outline:none}
+#metwrap{position:relative}
+#map2{position:absolute;top:0;right:0;bottom:0;left:0;background:var(--sea);outline:none}
+/* time bar: floats on the bottom of the meteorology map, so both maps keep exactly the same size.
+   Left part of the track = observed (RMCOMP, last 24 h), right part = forecast (ICON). */
+#timebar{position:absolute;left:10px;right:10px;bottom:10px;z-index:1000;background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  box-shadow:0 2px 10px rgba(0,0,0,.22);padding:8px 12px 6px}
+#timebar .row1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#timebar button{border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit;font-size:12.5px;border-radius:999px;padding:3px 11px;cursor:pointer}
+#timebar button:hover{background:var(--bg)}
+#timebar button:focus-visible,#tslider:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#timebar button:disabled{opacity:.45;cursor:default}
+#tplay{min-width:62px}
+#tpast{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+#timebar .seg{margin-top:0;display:inline-flex;border-radius:999px}
+#timebar .seg button{border:0;border-radius:0;padding:3px 10px;font-size:12px}
+#timebar .seg button + button{border-left:1px solid var(--line)}
+#timebar .seg button[aria-pressed="true"]{background:var(--obs);color:#fff;font-weight:600}
+:root[data-theme="dark"] #timebar .seg button[aria-pressed="true"]{color:#10181c}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]) #timebar .seg button[aria-pressed="true"]{color:#10181c} }
+.badge{display:inline-block;padding:2px 9px;border-radius:999px;font-family:var(--font-display);font-weight:600;font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:#fff;background:var(--off);white-space:nowrap}
+.badge.rm{background:var(--obs)} .badge.ic{background:var(--fc)}
+:root[data-theme="dark"] .badge.rm,:root[data-theme="dark"] .badge.ic{color:#10181c}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]) .badge.rm,:root:not([data-theme="light"]) .badge.ic{color:#10181c} }
+#ttime{font-family:var(--font-num);font-weight:500;font-size:14px;font-variant-numeric:tabular-nums;flex:1;min-width:0}
+#tslider{-webkit-appearance:none;appearance:none;display:block;width:100%;height:8px;border-radius:4px;margin:10px 0 2px;background:var(--line);outline-offset:4px}
+#tslider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:16px;height:16px;border-radius:50%;background:var(--ink);border:2px solid var(--panel);box-shadow:0 0 0 1px var(--ink);cursor:pointer}
+#tslider::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--ink);border:2px solid var(--panel);box-shadow:0 0 0 1px var(--ink);cursor:pointer}
+#tslider::-moz-range-track{background:transparent}
+#talert{height:5px;margin:0 8px 3px;border-radius:2px}
+#tticks{position:relative;height:15px;margin:0 8px}
+#tticks span{position:absolute;top:0;transform:translateX(-50%);font-size:10.5px;color:var(--muted);white-space:nowrap}
+#tticks span::before{content:"";position:absolute;left:50%;top:-5px;height:4px;border-left:1px solid var(--muted)}
+#tticks span.now{color:var(--ink);font-weight:600}
+/* ICON view selector (side bar): which forecast product the time line shows. A choice, not an on/off switch. */
+.icsel{padding:10px 12px;border-bottom:1px solid var(--line);font-size:12.5px}
+.icsel .k{font-family:var(--font-display);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);display:block}
+.icsel.off .seg,.icsel.off .why,.icsel.off .lbl2{opacity:.45}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-top:6px}
+.seg button{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:inherit;font-size:12.5px;padding:6px 4px;cursor:pointer}
+.seg button + button{border-left:1px solid var(--line)}
+.seg button:hover{background:var(--bg)}
+.seg button[aria-pressed="true"]{background:var(--fc);color:#fff;font-weight:600}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+:root[data-theme="dark"] .seg button[aria-pressed="true"]{color:#10181c}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]) .seg button[aria-pressed="true"]{color:#10181c} }
+.icsel .lbl2{display:block;margin-top:8px;color:var(--muted)}
+.icsel .why{margin:8px 0 0;color:var(--muted)}
+.icsel .warn{margin:6px 0 0;color:var(--stale);font-weight:500}
+.radarbox .lg.p5{grid-template-columns:repeat(5,1fr)}
+.metsrc{padding:10px 12px;border-bottom:1px solid var(--line);font-size:12.5px}
+.metsrc .k{font-family:var(--font-display);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.metsrc p{margin:6px 0 0}
+.metsrc p b{font-weight:600}
+.metsrc small{display:block;color:var(--muted)}
+#map{border-left:2px solid var(--line)}
+aside{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+aside#met{border-left:0;border-right:1px solid var(--line);overflow:auto}
+.sidehead{padding:10px 12px;border-bottom:1px solid var(--line);font-family:var(--font-display);font-weight:600;font-size:15px}
+.sidehead small{display:block;font-family:var(--font-body);font-weight:400;font-size:12px;color:var(--muted)}
+.find{padding:10px 12px;border-bottom:1px solid var(--line)}
+#find{width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+#list{overflow:auto;flex:1;min-height:0}
+.grp{position:sticky;top:0;background:var(--panel);padding:8px 12px 4px;font-family:var(--font-display);font-weight:600;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line)}
+.row{display:flex;align-items:center;gap:8px;width:100%;padding:6px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.row:hover{background:var(--bg)}
+.row .nm{flex:1;min-width:0;overflow-wrap:anywhere}
+.row .nm small{display:block;color:var(--muted);font-size:11.5px}
+.row .qv{font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap}
+.row .qv small{color:var(--muted)}
+.row[disabled]{cursor:default}
+.note{padding:8px 12px;color:var(--muted);font-size:12px}
+/* map layers */
+.leaflet-container{font-family:var(--font-body);background:var(--sea)}
+path.c-home{fill:var(--land);stroke:var(--muted);stroke-width:1}
+path.c-other{fill:var(--land2);stroke:var(--line);stroke-width:1}
+path.basin{fill:transparent;stroke:var(--basin);stroke-width:.7}
+.leaflet-pane > svg path.basin{pointer-events:all;cursor:default}
+path.basin.hi{fill:var(--accent);fill-opacity:.14;stroke:var(--accent);stroke-width:2}
+/* basin name box: top-right corner of the map, filled while the pointer is over a basin */
+#hydwrap{position:relative;min-width:0;min-height:0}
+#hydwrap #map{position:absolute;inset:0}
+#hydtime{position:absolute;left:10px;bottom:10px;z-index:500;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;
+  box-shadow:0 2px 8px rgba(0,0,0,.18);padding:6px 10px;font-size:12px;pointer-events:none;display:flex;align-items:center;gap:8px}
+#hydtime b{font-family:var(--font-display);font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
+#hydtime .badge.past{background:var(--obs);color:#fff}
+#hydtime .badge.live{background:var(--ok);color:#fff}
+.basinbox{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.18);padding:8px 12px;width:210px;pointer-events:none}
+.basinbox .k{font-family:var(--font-display);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.basinbox .n{font-family:var(--font-display);font-weight:600;font-size:18px;line-height:1.2;margin-top:2px;overflow-wrap:anywhere}
+.basinbox .s{color:var(--muted);font-size:12px;margin-top:2px}
+.basinbox.empty .n{font-family:var(--font-body);font-weight:400;font-size:12.5px;color:var(--muted)}
+/* unusual flow: the red rows at the top of the station list, and a flag on the map for each of them */
+.grp.al{background:#c9302c;color:#fff;border-bottom-color:#c9302c}
+.row.al{box-shadow:inset 4px 0 0 #c9302c;background:rgba(201,48,44,.07)}
+.row.al:hover,.row.al.hot{background:rgba(201,48,44,.2)}
+.row.al .qv{color:#c9302c;font-weight:600}
+.row.al .qv small{font-weight:400}
+.flag{background:none;border:0}
+.flag svg{display:block;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45));transform-origin:3px 23px}
+/* pointing at a row of the alert box makes that station's flag flash; pointing at the station marks its row */
+.flag.blink{z-index:1000 !important}
+.flag.blink svg{animation:flagblink .7s ease-in-out infinite}
+@keyframes flagblink{0%,100%{transform:scale(1.25);opacity:1}50%{transform:scale(2.3);opacity:.45}}
+@media (prefers-reduced-motion: reduce){ .flag.blink svg{animation:none;transform:scale(2.1)} }
+/* a basin with stations: a wider box listing every station of the basin, each with its hydrograph */
+.basinbox.wide{width:290px;max-height:calc(100vh - 190px);overflow:hidden}
+.basinbox .bst{margin-top:7px;padding-top:6px;border-top:1px solid var(--line)}
+.basinbox .bh{display:flex;align-items:baseline;gap:6px;font-size:12.5px}
+.basinbox .bh .dot{flex:none;align-self:center}
+.basinbox .bh .nm{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:500}
+.basinbox .bh .qv{font-family:var(--font-num);font-variant-numeric:tabular-nums;white-space:nowrap}
+.basinbox .bh .qv small,.basinbox .sub{color:var(--muted);font-size:11px}
+.basinbox svg{display:block;margin-top:3px;width:100%;height:40px}
+.basinbox.many svg{height:30px}
+/* streams: width by the stream's length; the short ones appear only when zoomed in */
+path.stream{fill:none;stroke:var(--stream);stroke-linecap:round;stroke-linejoin:round}
+path.stream.w1{stroke-width:.7}
+path.stream.w2{stroke-width:1.1}
+path.stream.w3{stroke-width:1.7}
+.zlt9 path.stream.w1,.zlt8 path.stream.w2{display:none}
+.swatch{width:16px;height:0;border-top:2px solid var(--stream);flex:none}
+.swatch.rm{width:14px;height:10px;border:0;border-radius:2px;background:linear-gradient(90deg,#5aa9ec,#33b04a,#f3d524,#dd3030)}
+path.st{stroke:var(--panel);stroke-width:1.5;fill-opacity:.9;cursor:pointer}
+path.st.ok{fill:var(--ok)}
+path.st.stale{fill:var(--stale)}
+path.st.novalue{fill:var(--panel);stroke:var(--off);stroke-width:2;fill-opacity:1}
+path.st.silent{fill:var(--panel);stroke:var(--off);stroke-width:2;stroke-dasharray:2 3;fill-opacity:1}
+path.st.nofeed{fill:var(--off)}
+path.st.diver{fill:var(--diver)}
+path.st.diver_s{fill:var(--diver2)}
+path.st.hi{stroke:var(--ink);stroke-width:3}
+path.st.grown{stroke:var(--ink);stroke-width:2.5;fill-opacity:1}
+.lbl{font-family:var(--font-display);font-weight:500;font-size:11.5px;color:var(--ink);white-space:nowrap;pointer-events:none;
+  text-shadow:0 0 2px var(--land),0 0 2px var(--land),0 0 3px var(--land),0 0 3px var(--land)}
+.lbl.off{color:var(--muted)}
+.leaflet-tooltip.tip{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);padding:10px 12px;font-size:13px;white-space:normal;width:230px}
+.leaflet-tooltip.tip::before{display:none}
+/* the same card for the station whose row in the list is under the pointer: it opens beside the list, at the row's height */
+#rowtip{display:none;position:fixed;z-index:2000;pointer-events:none;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);padding:10px 12px;font-size:13px;width:250px}
+#rowtip.on{display:block}
+.tip h2{margin:0 0 2px;font-family:var(--font-display);font-size:15px;font-weight:600}
+.tip .id{color:var(--muted);font-size:12px}
+.tip .big{font-family:var(--font-num);font-size:24px;font-weight:500;margin-top:6px;font-variant-numeric:tabular-nums}
+.tip .big small{font-size:12px;color:var(--muted);font-family:var(--font-body)}
+.tip .sub{color:var(--muted);font-size:12px}
+.tip .sub b{color:var(--ink);font-family:var(--font-num);font-weight:500}
+.tip svg{display:block;margin-top:8px;width:100%;height:46px}
+.tip .state{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:12px}
+.leaflet-bar a{background:var(--panel);color:var(--ink);border-bottom-color:var(--line)}
+.leaflet-bar a:hover{background:var(--bg);color:var(--ink)}
+#err{display:none;padding:10px 16px;background:var(--stale);color:#1a1300}
+/* rain radar box on the second map */
+.radarbox{padding:10px 12px;border-bottom:1px solid var(--line)}
+.radarbox .rh{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.radarbox .k{font-family:var(--font-display);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.radarbox .n{font-family:var(--font-num);font-weight:500;font-size:20px;line-height:1.2;margin-top:4px;font-variant-numeric:tabular-nums}
+.radarbox .n small{font-family:var(--font-body);font-size:12px;color:var(--muted);font-weight:400}
+.radarbox .s{color:var(--muted);font-size:12px;margin-top:2px}
+.radarbox .warn{color:var(--stale);font-size:12px;margin-top:4px;font-weight:500}
+.radarbox .lg{display:grid;grid-template-columns:repeat(8,1fr);margin-top:8px}
+.radarbox .lg i{display:block;height:9px}
+.radarbox .lg span{font-family:var(--font-num);font-size:10px;color:var(--muted);margin-top:2px}
+/* rain gauges (meteorology map): a drop, never a circle, so it cannot be taken for a hydrometric station.
+   Fill = rain of the last hour on the map's own colour scale; white = dry; dashed grey = no report. */
+.gauge{background:none;border:0}
+.gauge svg{display:block;overflow:visible;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+.gauge path{fill:var(--panel);stroke:var(--ink);stroke-width:1.4;stroke-linejoin:round;cursor:pointer}
+.gauge.nodata path{fill:var(--panel);fill-opacity:.55;stroke:var(--off);stroke-dasharray:2 2}
+.gauge.nodata svg{filter:none}
+.gauge:hover svg{transform:scale(1.35);transform-origin:50% 100%}
+.gdrop{display:inline-block;width:11px;height:14px;flex:none;vertical-align:-2px}
+.gdrop path{fill:var(--panel);stroke:var(--ink);stroke-width:1.6}
+.gdrop.wet path{fill:#2b6fd8}
+.gdrop.nodata path{stroke:var(--off);stroke-dasharray:2 2}
+.gbox .grow{display:flex;justify-content:space-between;gap:8px;margin-top:3px}
+.gbox .grow b{font-family:var(--font-num);font-weight:500;white-space:nowrap}
+.gbox .gleg{display:flex;align-items:center;gap:6px;margin-top:4px;color:var(--muted)}
+.tip .he{direction:rtl;unicode-bidi:plaintext}
+img.radar{image-rendering:auto}
+img.icon{image-rendering:pixelated}   /* ICON cells are ~2.8 km: shown as they are, not smoothed */
+/* 2026-12-21: narrow or short windows. The maps never shrink below a usable height (the page scrolls instead),
+   the time bar can never spill out of the meteorology map, and it turns compact when that map is narrow. */
+main{min-height:460px}
+#metwrap{overflow:hidden}
+#ttime,#timebar button,#tpast{white-space:nowrap}
+#timebar{min-width:0}
+@media (max-width:1590px){   /* the meteorology map is under ~520 px wide */
+  #timebar{left:6px;right:6px;bottom:6px;padding:6px 8px 4px}
+  #timebar .row1{gap:5px}
+  #tbadge{display:none}
+  #tplay{min-width:0}
+  #timebar button{padding:2px 8px;font-size:11.5px}
+  #timebar .seg button{padding:2px 7px;font-size:11px}
+  #tpast{font-size:0;gap:0}
+  #ttime{font-size:12.5px;min-width:max-content}
+  #tslider{margin:7px 0 2px}
+  #tticks span{font-size:9.5px}
+}
+@media (max-width:1250px){
+  main{grid-template-columns:200px minmax(0,1fr) minmax(0,1fr) 230px}
+  /* top bar in two rows: title | data times, then meteorology layers | hydrology layers, each still above its own map's half */
+  header{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  header .hcell{padding:5px 12px}
+  header .hcell:nth-child(1){order:1}
+  header .hcell.upd{order:2}
+  header .hcell:nth-child(2){order:3;border-left:0;border-top:1px solid var(--line)}
+  header .hcell:nth-child(3){order:4;border-top:1px solid var(--line)}
+  h1{font-size:17px}
+  .chip{padding:2px 8px;font-size:12px}
+  .upd{font-size:12px}
+}
+@media (max-width:760px){
+  html,body{height:auto}
+  body{display:block}
+  main{display:block}
+  #map,#metwrap,#hydwrap{height:62vh}
+  #hydwrap #map{height:auto}
+  #map{border-left:0;border-top:2px solid var(--line)}
+  aside{border-left:0;border-top:1px solid var(--line);height:70vh}
+  aside#met{border-right:0;border-top:0;height:auto}
+  header{display:block}
+  .hcell + .hcell{border-left:0;border-top:1px solid var(--line)}
+}
+/* page tabs (Amit 2026-12-30): Nowcast = this live page, Forecast = forecast.html */
+.tabs{display:flex;gap:4px;margin-top:2px}
+.tabs a{font-family:var(--font-display);font-weight:600;font-size:12px;letter-spacing:.06em;text-transform:uppercase;text-decoration:none;
+  padding:3px 11px;border:1px solid var(--line);border-radius:999px;color:var(--muted);background:var(--panel)}
+.tabs a:hover{background:var(--bg);color:var(--ink)}
+.tabs a.on{background:var(--ink);border-color:var(--ink);color:var(--panel);cursor:default}
+.tabs a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* ---- Forecast page only (the rules above are the live page's, copied by make_forecast_page.py) ---- */
+.tabs{display:flex;gap:4px;margin-top:2px}
+.tabs a{font-family:var(--font-display);font-weight:600;font-size:12px;letter-spacing:.06em;text-transform:uppercase;text-decoration:none;
+  padding:3px 11px;border:1px solid var(--line);border-radius:999px;color:var(--muted);background:var(--panel)}
+.tabs a:hover{background:var(--bg);color:var(--ink)}
+.tabs a.on{background:var(--ink);border-color:var(--ink);color:var(--panel);cursor:default}
+.tabs a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#ttrack{height:6px;margin:0 8px 3px;border-radius:3px;background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}
+#thz{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.badge.fcb{background:var(--fc)} .badge.none{background:var(--off)}
+:root[data-theme="dark"] .badge.fcb{color:#10181c}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]) .badge.fcb{color:#10181c} }
+#hydtime .badge.fcb{color:#fff}
+/* model basins on the hydrology map: outlined in the forecast colour, filled by the forecast discharge of the viewed hour */
+path.basin.mb{stroke:var(--fc);stroke-width:1.5;cursor:pointer}
+path.basin.mb.off{stroke:var(--basin);stroke-width:.7}
+path.basin.hi{stroke:var(--ink);stroke-width:2.6}
+path.basin.mb.hi{fill-opacity:.9}
+path.fst{stroke:var(--ink);stroke-width:1.4;cursor:pointer}
+.qleg{padding:10px 12px;border-bottom:1px solid var(--line);font-size:12.5px}
+.qleg .k{font-family:var(--font-display);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.qleg .lg{display:grid;grid-template-columns:repeat(8,1fr);margin-top:8px}
+.qleg .lg i{display:block;height:9px}
+.qleg .lg span{font-family:var(--font-num);font-size:10px;color:var(--muted);margin-top:2px}
+.qleg .s{color:var(--muted);font-size:12px;margin-top:4px}
+.basinbox.wide{width:330px;max-height:calc(100vh - 150px)}
+.basinbox .mh{margin-top:8px;padding-top:6px;border-top:2px solid var(--fc)}
+.basinbox .mh b{font-family:var(--font-display);font-weight:600;font-size:13px}
+.basinbox .mh small{display:block;color:var(--muted);font-size:11px;line-height:1.35}
+.basinbox svg.fan{height:58px;margin-top:2px}
+.basinbox.many svg.fan{height:42px}
+.fan .mem{fill:none;stroke:var(--muted);stroke-width:.7;opacity:.45}
+.fan .med{fill:none;stroke:var(--ink);stroke-width:1.9}
+.fan .det{fill:none;stroke:var(--fc);stroke-width:1.6;stroke-dasharray:4 2.5}
+.fan .thr{stroke:#c9302c;stroke-width:1;stroke-dasharray:2 2}
+.fan .now{stroke:var(--accent);stroke-width:1.2}
+.fan .ax{stroke:var(--line);stroke-width:1}
+.fan text{font-family:var(--font-num);font-size:9px;fill:var(--muted)}
+.key{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px;font-size:11px;color:var(--muted)}
+.key i{display:inline-block;width:16px;height:0;border-top:2px solid var(--ink);vertical-align:middle;margin-right:4px}
+.key i.m{border-top:1px solid var(--muted)} .key i.d{border-top:2px dashed var(--fc)} .key i.t{border-top:1px dashed #c9302c}
+.leaflet-tooltip.tip{width:300px}
+.tip svg.fan{height:64px;margin-top:6px;width:100%;display:block}
+.row .dot{width:12px;height:12px;border-radius:3px;border:1px solid var(--ink);flex:none}
+.disc{padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);background:var(--bg)}
+.disc b{color:var(--ink);font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <div class="hcell"><h1>Hydro-Met Forecast</h1><nav class="tabs" aria-label="Pages"><a href="index.html" title="The live page: observed rain and discharge">Nowcast</a><a class="on" aria-current="page">Forecast</a></nav></div>
+  <div class="hcell"><span class="hk">Meteorology · ICON rain forecast</span><div class="upd" id="mhead">…</div></div>
+  <div class="hcell"><span class="hk">Hydrology · model discharge forecasts</span><div class="chips" id="chips"></div></div>
+  <div class="hcell upd"><span>ICON cycle <b id="ict">…</b> · models built <b id="built">…</b></span><span>Israel winter time (UTC+2)</span></div>
+</header>
+<div id="err"></div>
+<main>
+  <aside id="met" aria-label="Meteorology: the ICON rain forecast">
+    <div class="sidehead">Meteorology<small>Left map · ICON rain forecast</small></div>
+    <div class="icsel" id="icsel"></div>
+    <div class="radarbox" id="radarpanel"></div>
+    <div class="metsrc" id="metsrc"></div>
+  </aside>
+  <div id="metwrap">
+    <div id="map2" aria-label="Meteorology map: ICON rain forecast"></div>
+    <div id="timebar" role="group" aria-label="Forecast time">
+      <div class="row1">
+        <button type="button" id="tplay" title="Play from the selected hour to the end of the forecast">Play</button>
+        <span class="seg" id="tspeed" role="group" aria-label="Play speed" title="Play speed: 1× is the normal pace, the others are slower"><button type="button" data-s="1" aria-pressed="true">1×</button><button type="button" data-s="0.5" aria-pressed="false">½×</button><button type="button" data-s="0.25" aria-pressed="false">¼×</button><button type="button" data-s="0.125" aria-pressed="false">⅛×</button></span>
+        <span class="badge fcb" id="tbadge">Forecast</span>
+        <span id="ttime">Loading…</span>
+        <span id="thz"></span>
+        <button type="button" id="tnow" title="Back to the present time">Now</button>
+      </div>
+      <input type="range" id="tslider" min="0" max="1" step="10" value="0" aria-label="Forecast time line, 10-minute steps">
+      <div id="ttrack" title="Coloured: hours covered by the ICON forecast. Striped: no forecast yet for these hours"></div>
+      <div id="tticks"></div>
+    </div>
+  </div>
+  <div id="hydwrap"><div id="map" aria-label="Hydrology map: forecast discharge of the hydrological models"></div>
+    <div id="hydtime" aria-live="off"><span class="badge fcb" id="hbadge">Forecast</span><b id="htime">…</b></div></div>
+  <aside id="hyd" aria-label="Hydrology: the model forecasts">
+    <div class="sidehead">Hydrology<small id="hydsub">Right map · model forecasts</small></div>
+    <div class="disc"><b>Experimental model output.</b> Research products of the forecasting team, not validated and not an official warning.</div>
+    <div class="qleg" id="qleg"></div>
+    <div id="list"></div>
+  </aside>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function(){
+// ---------------------------------------------------------------- constants and small helpers
+var DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+var LEV=[0.1,1,2.5,5,10,25,50,100], COL=['#a9d8f7','#5aa9ec','#2b6fd8','#33b04a','#f3d524','#f08c1e','#dd3030','#b0188f'];     // rain, mm per hour (the live page's scale)
+var PLEV=[5,20,40,60,80], PCOL=['#e6d8f7','#c9a9ee','#a679e0','#7e4ac8','#55249f'];
+// discharge, m3/s: each colour starts at the number under it; below the first class the basin keeps a pale tint ("a model runs here, no flow")
+var QLEV=[1,2.5,5,10,25,50,100,250], QCOL=['#fff3b0','#fed976','#feb24c','#fd8d3c','#f4602a','#e31a1c','#b10026','#7a0177'];
+var QLOW='#dfe7ea', QNONE='transparent';
+var MODELS={hec:'HEC-HMS', k2:'LISFLOOD-K2', lstm:'LSTM'}, MORDER=['hec','k2','lstm'];
+var FILES={det:'icon.json', med:'ens_med.json', mean:'ens_mean.json', max:'ens_wet.json'};
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function fq(q){return q==null?'–':(q>=100?q.toFixed(0):q>=10?q.toFixed(1):q.toFixed(2));}
+function p2(n){ return (n<10?'0':'')+n; }
+function mins(t){ return Date.parse(t.replace(' ','T')+':00Z')/60000; }      // page times are UTC+2 wall clock; parsed as if UTC, used only for differences
+function fday(m){ var d=new Date(m*60000); return DAYS[d.getUTCDay()]+' '+p2(d.getUTCDate())+'/'+p2(d.getUTCMonth()+1); }
+function fhm(m){ var d=new Date(m*60000); return p2(d.getUTCHours())+':'+p2(d.getUTCMinutes()); }
+function nowT(){ return Date.now()/60000+120; }                              // the present on the page's UTC+2 wall clock, minutes
+function cyc(c){ return c ? c.slice(8,10)+'Z '+c.slice(6,8)+'/'+c.slice(4,6) : '–'; }
+function qcol(v){ if(v==null) return QNONE; var k=-1; for(var i=0;i<QLEV.length;i++) if(v>=QLEV[i]-1e-9) k=i; return k<0 ? QLOW : QCOL[k]; }
+function lsGet(k,d){ try{ var v=localStorage.getItem(k); return v==null?d:v; }catch(e){ return d; } }
+function lsSet(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
+function fail(msg){ var e=document.getElementById('err'); e.style.display='block'; e.textContent=msg; }
+function getJSON(f){ return fetch(f+'?t='+Date.now(),{cache:'no-store'}).then(function(r){ if(!r.ok) throw new Error(f+' '+r.status); return r.json(); }); }
+
+// ---------------------------------------------------------------- the two maps, always on the same view
+var VIEW=[[29.45,34.2],[33.35,35.95]], MB=[[28.6,33.0],[34.2,37.2]];
+var map = L.map('map', {zoomSnap:.25, zoomDelta:.5, minZoom:6.5, maxZoom:13, attributionControl:false, maxBounds:MB, maxBoundsViscosity:.8});
+map.fitBounds(VIEW);
+var map2 = L.map('map2', {zoomSnap:.25, zoomDelta:.5, minZoom:6.5, maxZoom:13, attributionControl:false, zoomControl:false, maxBounds:MB, maxBoundsViscosity:.8});
+map2.setView(map.getCenter(), map.getZoom(), {animate:false});
+var syncing=false;
+function link(a,b){ a.on('move zoomend', function(){ if(syncing) return; syncing=true; b.setView(a.getCenter(), a.getZoom(), {animate:false}); syncing=false; }); }
+link(map,map2); link(map2,map);
+map2.createPane('radar').style.zIndex=405; map2.getPane('radar').style.pointerEvents='none';
+map2.createPane('basins2').style.zIndex=410;
+map.createPane('fst').style.zIndex=450;
+var bgLayer=L.layerGroup().addTo(map), bg2Layer=L.layerGroup().addTo(map2), stLayer=L.layerGroup().addTo(map);
+
+// ---------------------------------------------------------------- state
+var geo=null, fc=null, icData={}, ic=null;
+var shown={hec:lsGet('fc.hec','1')==='1', k2:lsGet('fc.k2','1')==='1', lstm:lsGet('fc.lstm','1')==='1'};
+// One choice for BOTH maps (Amit 2026-12-30): which forecast is shown -- the deterministic run, or the ensemble's median, mean or highest member.
+var VIEWS=[['det','Deterministic'],['med','Median'],['mean','Mean'],['max','Wettest member']];
+var VTXT={det:'deterministic run', med:'ensemble median', mean:'ensemble mean', max:'wettest member'};
+var VKEY={det:'det', med:'med', mean:'mean', max:'_wet'};          // _wet = the series of the cycle's wettest ICON member (set in prepare)          // the station array of each view
+var view=lsGet('fc.view','det'); if(!VTXT[view]) view='det';
+var thr=5;
+var HZ=+lsGet('fc.hz','96'); if([24,96,168].indexOf(HZ)<0) HZ=96;       // the window of the time line, hours ahead
+var T0=0, T1=0, T=0, atStart=true;                                      // first and last hour of the line, the viewed hour (minutes, hour-ends)
+var playT=null, playSpeed=+lsGet('playSpeed','1'); if([1,0.5,0.25,0.125].indexOf(playSpeed)<0) playSpeed=1;
+var icLayer=null, basinLayers=[[],[]], byCode={}, entries=[], stItems=[], hover=null;
+function prod(){ return view; }
+function isProb(){ return false; }
+function prodLong(){ return view==='det' ? 'deterministic run' : view==='max' ? 'ensemble member '+((ic&&ic.member)||'?')+', the wettest of the 20 over the basins' : view==='med' ? 'ensemble, median of the 20 members in every cell' : 'ensemble, mean of the 20 members in every cell'; }
+
+// ---------------------------------------------------------------- model series
+var STEP=10;                                                            // minutes between model values (forecast.json step_min)
+function idxAt(s,t){ var i=Math.round((t-s._t0)/STEP); return (i<0||i>=s.n) ? -1 : i; }
+function valAt(s,key,t){ var a=s[key]; if(!a) return null; var i=idxAt(s,t); return i<0 ? null : a[i]; }
+function sKey(s){ var k=VKEY[view]; return s[k] ? k : (k==='det' ? 'med' : 'det'); }      // the chosen view; where a model lacks it (no ensemble, or no deterministic run) the other kind is shown, and the box says which
+function stVal(s,t){ return valAt(s,sKey(s),t); }                                       // what colours the map
+function entryVal(e,t){ var m=null; e.stations.forEach(function(s){ var v=stVal(s,t); if(v!=null && (m==null||v>m)) m=v; }); return m; }
+function peakOf(s,key,a,b){ var arr=s[key], best=null; if(!arr) return null;
+  for(var i=0;i<s.n;i++){ var t=s._t0+i*STEP; if(t<a||t>b) continue; var v=arr[i]; if(v!=null && (best==null||v>best.v)) best={v:v,t:t}; } return best; }
+function entryPeak(e){ var best=null; e.stations.forEach(function(s){ var p=peakOf(s, sKey(s), T0, T1); if(p && (best==null||p.v>best.v)) best={v:p.v,t:p.t,s:s}; }); return best; }
+function prepare(){
+  entries=[]; byCode={}; STEP=fc.step_min||60;
+  (fc.basins||[]).forEach(function(e){
+    e.stations.forEach(function(s){ s._t0=mins(s.t0); var i=(s.labels && e.wet_label!=null) ? s.labels.indexOf(e.wet_label) : -1; s._wet = i>=0 ? s.members[i] : null; });
+    entries.push(e);
+    e.codes.forEach(function(c){ (byCode[c]=byCode[c]||[]).push(e); });
+  });
+}
+function visEntries(c){ return (byCode[c]||[]).filter(function(e){ return shown[e.model]; }); }
+
+// ---------------------------------------------------------------- the fan: every member, the median, the deterministic run
+function fan(s, W, H){
+  var x0=T0, x1=T1, pl=2, pr=2, pt=11, pb=2, w=W-pl-pr, h=H-pt-pb, top=0;
+  function scan(a){ if(!a) return; for(var i=0;i<s.n;i++){ var t=s._t0+i*STEP; if(t>=x0 && t<=x1 && a[i]!=null && a[i]>top) top=a[i]; } }
+  (s.members||[]).forEach(scan); scan(s.det);
+  var ymax=Math.max(top*1.08, 1);
+  function X(t){ return pl+(t-x0)/(x1-x0||1)*w; }
+  function Y(v){ return pt+h-Math.min(v,ymax)/ymax*h; }
+  var bk=Math.max(1, Math.ceil((x1-x0)/STEP/300));          // long windows: one drawn point per bk steps, the highest of them, so no peak is lost in the drawing
+  function path(a,cls){ if(!a) return ''; var d='', pen=false;
+    for(var i=0;i<s.n;i+=bk){ var v=null, tt=null; for(var j=i;j<i+bk && j<s.n;j++){ var t=s._t0+j*STEP; if(t<x0||t>x1||a[j]==null) continue; if(v==null||a[j]>v){ v=a[j]; tt=t; } }
+      if(v==null){ pen=false; continue; } d+=(pen?'L':'M')+X(tt).toFixed(1)+' '+Y(v).toFixed(1); pen=true; }
+    return d ? '<path class="'+cls+'" d="'+d+'"/>' : ''; }
+  var o='<svg class="fan" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-hidden="true">';
+  o+='<line class="ax" x1="'+pl+'" x2="'+(W-pr)+'" y1="'+(pt+h)+'" y2="'+(pt+h)+'"/>';
+  (s.members||[]).forEach(function(a){ o+=path(a,'mem'); });
+  if(s.thr!=null && s.thr<=ymax) o+='<line class="thr" x1="'+pl+'" x2="'+(W-pr)+'" y1="'+Y(s.thr).toFixed(1)+'" y2="'+Y(s.thr).toFixed(1)+'"/>';
+  var k=sKey(s); if(k!=='det') o+=path(s.det,'det'); o+=path(s[k],'med');
+  if(T>=x0 && T<=x1) o+='<line class="now" x1="'+X(T).toFixed(1)+'" x2="'+X(T).toFixed(1)+'" y1="'+pt+'" y2="'+(pt+h)+'"/>';
+  o+='<text x="'+pl+'" y="8">top of the graph '+fq(ymax)+' m³/s</text></svg>';
+  return o;
+}
+function stLine(s){            // the numbers of the viewed hour, under the station's name
+  var a=[];
+  if(s.det) a.push('det. '+fq(valAt(s,'det',T))); if(s.med) a.push('median '+fq(valAt(s,'med',T))); if(s.mean) a.push('mean '+fq(valAt(s,'mean',T))); if(s._wet) a.push('wettest member '+fq(valAt(s,'_wet',T)));
+  return a.join(' · ');
+}
+function stBlock(s, W, H){
+  var v=stVal(s,T);
+  return '<div class="bst"><div class="bh"><span class="dot" style="width:10px;height:10px;border-radius:50%;border:1px solid var(--ink);background:'+qcol(v)+'"></span><span class="nm">'+esc(s.name)+
+    (s.gauge?' <small style="color:var(--muted)">'+s.gauge+'</small>':'')+(s.src_name?' <small style="color:var(--muted)">· model point '+esc(s.src_name)+'</small>':'')+'</span><span class="qv">'+fq(v)+' <small>m³/s</small></span></div>'+
+    '<div class="sub">'+(sKey(s)!==VKEY[view]?'<b>no '+(view==='det'?'deterministic run':view==='max'?'run of the wettest member':'ensemble')+' here: showing the '+(sKey(s)==='det'?'deterministic run':'ensemble median')+'</b> · ':'')+stLine(s)+(s.thr!=null?' · local threshold '+s.thr:'')+'</div>'+fan(s,W,H)+'</div>';
+}
+function KEYH(){ return '<div class="key"><span><i class="m"></i>each member</span><span><i></i>'+VTXT[view]+' (colours the map)</span>'+(view==='det'?'':'<span><i class="d"></i>deterministic run</span>')+'<span><i class="t"></i>local threshold</span></div>'; }
+var MAXG=6;
+function entryHtml(e){
+  var st=e.stations.slice().sort(function(a,b){ var pa=peakOf(a,sKey(a),T0,T1), pb=peakOf(b,sKey(b),T0,T1); return (pb?pb.v:-1)-(pa?pa.v:-1); });
+  var o='<div class="mh"><b>'+esc(e.owner)+'</b><small>'+
+    (e.ens_cycle ? 'ensemble '+cyc(e.ens_cycle)+' · '+e.n_members+' members' : 'no ensemble run')+' · '+(e.det_cycle ? 'deterministic '+cyc(e.det_cycle) : 'no deterministic run')+
+    (view==='max' && e.wet_member ? ' · wettest member of that cycle: '+e.wet_member : '')+(e.status ? ' · '+esc(e.status) : '')+'</small></div>';
+  st.slice(0,MAXG).forEach(function(s){ o+=stBlock(s,300,58); });
+  if(st.length>MAXG) o+='<div class="sub" style="margin-top:6px">+ '+(st.length-MAXG)+' more forecast points with lower peaks: '+esc(st.slice(MAXG).map(function(s){return s.name;}).join(', '))+'</div>';
+  return {html:o, graphs:Math.min(st.length,MAXG)};
+}
+
+// ---------------------------------------------------------------- basin box (top-right of the hydrology map)
+var boxEl=null, boxCtl=L.control({position:'topright'});
+boxCtl.onAdd=function(){ boxEl=L.DomUtil.create('div','basinbox empty'); clearBox(); return boxEl; };
+boxCtl.addTo(map);
+function markBasin(i,on){ [0,1].forEach(function(k){ var l=basinLayers[k][i], el=l && l.getElement(); if(el) el.classList[on?'add':'remove']('hi'); }); }
+function clearBox(){
+  if(hover!=null) markBasin(hover,false); hover=null;
+  if(boxEl){ boxEl.className='basinbox empty'; boxEl.innerHTML='<div class="k">Basin</div><div class="n">Point at an outlined basin to see its model forecasts</div>'; }
+}
+function showBox(i){
+  if(hover!=null && hover!==i) markBasin(hover,false);
+  hover=i; markBasin(i,true);
+  if(!boxEl || !geo) return;
+  var p=geo.basins[i].properties, es=visEntries(p.c), sub=[]; if(p.c!=null) sub.push('Basin no. '+p.c); if(p.a) sub.push(p.a);
+  var o='<div class="k">Basin</div><div class="n">'+esc(p.n||'Unnamed')+'</div><div class="s">'+esc(sub.join(' · '))+'</div>', g=0;
+  if(!es.length) o+='<div class="s" style="margin-top:6px">'+((byCode[p.c]||[]).length ? 'Its model is switched off in the top bar' : 'No hydrological model forecast for this basin yet')+'</div>';
+  else{ o+='<div class="s">At '+fday(T)+' '+fhm(T)+'</div>'; es.forEach(function(e){ var r=entryHtml(e); o+=r.html; g+=r.graphs; }); o+=KEYH(); }
+  boxEl.className='basinbox'+(es.length?' wide':'')+(g>3?' many':'');
+  boxEl.innerHTML=o;
+}
+[map,map2].forEach(function(m){ var c=m.getContainer();
+  c.addEventListener('mouseover',function(e){ var k=e.target && e.target.classList; if(!k || !(k.contains('basin') || k.contains('fst'))) clearBox(); });
+  c.addEventListener('mouseleave',clearBox); });
+
+function drawBackground(){
+  geo.basins.forEach(function(f,i){ f.properties._i=i; });
+  [[bgLayer,null,0],[bg2Layer,'basins2',1]].forEach(function(p){
+    L.geoJSON({type:'FeatureCollection',features:geo.countries},{interactive:false,
+      style:function(f){ var n=f.properties.n; return {className:(n==='Israel'||n==='Palestine')?'c-home':'c-other'}; }}).addTo(p[0]);
+    var o={bubblingMouseEvents:true, style:function(){ return {className:'basin'}; },
+      onEachFeature:function(f,layer){ basinLayers[p[2]][f.properties._i]=layer; layer.on('mouseover click',function(){ showBox(f.properties._i); }); }};
+    if(p[1]) o.pane=p[1];
+    L.geoJSON({type:'FeatureCollection',features:geo.basins},o).addTo(p[0]);
+  });
+}
+
+// ---------------------------------------------------------------- hydrology map: basins and gauges coloured by the forecast of the viewed hour
+function paintHydro(){
+  if(!geo || !fc) return;
+  geo.basins.forEach(function(f,i){
+    var l=basinLayers[0][i], el=l && l.getElement(); if(!el) return;
+    var all=byCode[f.properties.c]||[], es=visEntries(f.properties.c);
+    el.classList.toggle('mb', all.length>0); el.classList.toggle('off', all.length>0 && !es.length);
+    if(!es.length){ el.style.fill=''; el.style.fillOpacity=''; return; }
+    var v=null; es.forEach(function(e){ var x=entryVal(e,T); if(x!=null && (v==null||x>v)) v=x; });
+    el.style.fill=qcol(v); el.style.fillOpacity = v==null ? '' : (v>=QLEV[0] ? .78 : .55);
+  });
+  stItems.forEach(function(it){
+    var on=shown[it.e.model]; if(on && !stLayer.hasLayer(it.m)) stLayer.addLayer(it.m); if(!on && stLayer.hasLayer(it.m)) stLayer.removeLayer(it.m);
+    if(!on) return; var v=stVal(it.s,T); it.m.setStyle({fillColor: v==null ? '#ffffff' : qcol(v), fillOpacity:1});
+    if(it.m.isTooltipOpen()) it.m.setTooltipContent(tipHtml(it));
+  });
+  document.getElementById('htime').textContent=fday(T)+' '+fhm(T);
+  if(hover!=null){ if(playT) boxSoon(); else showBox(hover); }      // during Play the open box is redrawn a few times a second, not at every step
+}
+var boxTimer=null;
+function boxSoon(){ if(boxTimer) return; boxTimer=setTimeout(function(){ boxTimer=null; if(hover!=null) showBox(hover); }, 300); }
+function tipHtml(it){
+  var s=it.s, e=it.e;
+  return '<h2 style="margin:0 0 2px;font-family:var(--font-display);font-size:15px;font-weight:600">'+esc(s.name)+(s.gauge?' <small style="color:var(--muted);font-weight:400">'+s.gauge+'</small>':'')+'</h2>'+
+    '<div style="color:var(--muted);font-size:12px">'+esc(e.owner)+' · ensemble '+cyc(e.ens_cycle)+', deterministic '+cyc(e.det_cycle)+'</div>'+
+    '<div style="margin-top:4px;font-size:12.5px">At '+fday(T)+' '+fhm(T)+': '+stLine(s)+' m³/s</div>'+fan(s,276,64)+KEYH();
+}
+function drawStations(){
+  stLayer.clearLayers(); stItems=[];
+  entries.forEach(function(e){ e.stations.forEach(function(s){
+    if(s.lat==null) return;
+    var m=L.circleMarker([s.lat,s.lon],{pane:'fst', radius:6.5, className:'fst', fillOpacity:1, fillColor:'#fff', color:'#16242c', weight:1.4});
+    var it={m:m,s:s,e:e}; m.bindTooltip(function(){ return tipHtml(it); },{className:'tip', direction:'auto', opacity:1, sticky:false});
+    m.on('mouseover',function(){ var i=basinIndexOf(e); if(i!=null) markBasin(i,true); });
+    stItems.push(it);
+  }); });
+}
+function basinIndexOf(e){ if(!geo) return null; for(var i=0;i<geo.basins.length;i++) if(e.codes.indexOf(geo.basins[i].properties.c)>=0) return i; return null; }
+
+// ---------------------------------------------------------------- the list (right side bar) and the model chips
+function drawChips(){
+  var el=document.getElementById('chips'); el.innerHTML='';
+  MORDER.forEach(function(k){
+    var n=entries.filter(function(e){ return e.model===k; }).length;
+    var b=document.createElement('button'); b.type='button'; b.className='chip'; b.setAttribute('aria-pressed', String(shown[k]));
+    b.innerHTML=esc(MODELS[k])+' <b>'+n+'</b>'; b.title=(shown[k]?'Hide':'Show')+' the '+MODELS[k]+' forecasts ('+n+' basin'+(n===1?'':'s')+')';
+    b.onclick=function(){ shown[k]=!shown[k]; lsSet('fc.'+k, shown[k]?'1':'0'); drawChips(); paintHydro(); drawList(); };
+    el.appendChild(b);
+  });
+}
+function drawLegendQ(){
+  document.getElementById('qleg').innerHTML='<div class="k">Forecast discharge · '+VTXT[view]+'</div>'+
+    '<div class="lg">'+QCOL.map(function(c){ return '<i style="background:'+c+'"></i>'; }).join('')+QLEV.map(function(v){ return '<span>'+v+'</span>'; }).join('')+'</div>'+
+    '<div class="s">m³/s at the time shown, the 10-minute values of the models (each colour starts at the number under it). A basin with several forecast points takes the colour of its highest point at that time; grey = below 1 m³/s; outlined only = no forecast at that hour.</div>';
+}
+function drawList(){
+  var el=document.getElementById('list'); el.innerHTML='';
+  if(!entries.length){ el.innerHTML='<div class="note">No model run was found.</div>'; return; }
+  MORDER.forEach(function(k){
+    var es=entries.filter(function(e){ return e.model===k; }); if(!es.length) return;
+    var g=document.createElement('div'); g.className='grp'; g.textContent=MODELS[k]+' · '+es.length+(shown[k]?'':' · hidden'); el.appendChild(g);
+    es.map(function(e){ return {e:e, p:entryPeak(e)}; }).sort(function(a,b){ return (b.p?b.p.v:-1)-(a.p?a.p.v:-1); }).forEach(function(x){
+      var e=x.e, v=entryVal(e,T), b=document.createElement('button'); b.type='button'; b.className='row'; if(!shown[k]) b.style.opacity=.5;
+      b.innerHTML='<span class="dot" style="background:'+(v==null?'transparent':qcol(v))+'"></span><span class="nm">'+esc(e.label)+
+        '<small>'+(x.p ? 'peak of the '+(view==='det'?'det. run':view==='max'?'wettest member':view==='med'?'median':'mean')+' '+fq(x.p.v)+' m³/s, '+fday(x.p.t)+' '+fhm(x.p.t)+(e.stations.length>1?' ('+esc(x.p.s.name)+')':'') : 'no forecast in this window')+'</small>'+
+        '<small>ens. '+cyc(e.ens_cycle)+(e.ens_cycle?' ('+e.n_members+')':'')+' · det. '+cyc(e.det_cycle)+'</small></span><span class="qv">'+fq(v)+' <small>m³/s</small></span>';
+      var i=basinIndexOf(e);
+      b.onmouseenter=function(){ if(i!=null && shown[k]) showBox(i); };
+      b.onclick=function(){ if(i==null) return; var bb=null; e.codes.forEach(function(c){ geo.basins.forEach(function(f,j){ if(f.properties.c===c){ var lb=basinLayers[0][j].getBounds(); bb=bb?bb.extend(lb):L.latLngBounds(lb.getSouthWest(),lb.getNorthEast()); } }); });
+        if(bb) map.fitBounds(bb.pad(.6)); if(shown[k]) showBox(i); };
+      el.appendChild(b);
+    });
+  });
+  if(fc.problems && fc.problems.length){ var n=document.createElement('div'); n.className='note'; n.textContent='Not shown: '+fc.problems.join('; '); el.appendChild(n); }
+}
+
+// ---------------------------------------------------------------- meteorology: the ICON picture of the viewed hour
+function hourEnd(t){ return Math.ceil(t/60)*60; }
+function frameAt(t){ if(!ic) return null; var fr=ic._byT[hourEnd(t)]; return fr||null; }      // ICON is hourly: the picture of the hour that holds time t
+function icEnd(){ return ic && ic.frames.length ? mins(ic.frames[ic.frames.length-1].t1) : null; }
+function legend(){
+  if(isProb()) return '<div class="lg p5">'+PCOL.map(function(c){return '<i style="background:'+c+'"></i>';}).join('')+PLEV.map(function(v){return '<span>'+v+'%</span>';}).join('')+
+    '</div><div class="s">share of the '+((ic&&ic.members)||20)+' members with at least '+thr+' mm in the hour (each colour starts at the number under it)</div>';
+  return '<div class="lg">'+COL.map(function(c){return '<i style="background:'+c+'"></i>';}).join('')+LEV.map(function(v){return '<span>'+v+'</span>';}).join('')+
+    '</div><div class="s">mm in the hour (each colour starts at the number under it)</div>';
+}
+function seg(items, current, onpick, label){
+  var d=document.createElement('div'); d.className='seg'; d.setAttribute('role','group'); d.setAttribute('aria-label',label);
+  items.forEach(function(it){ var b=document.createElement('button'); b.type='button'; b.textContent=it[1]; b.setAttribute('aria-pressed', String(it[0]===current));
+    b.onclick=function(){ onpick(it[0]); }; d.appendChild(b); });
+  return d;
+}
+function drawSel(){
+  var el=document.getElementById('icsel'); el.innerHTML='<span class="k">Forecast shown · both maps</span>';
+  var a=seg(VIEWS.slice(0,2), view, setView, 'Forecast shown'), b=seg(VIEWS.slice(2), view, setView, 'Forecast shown'); el.appendChild(a); el.appendChild(b);
+  var w=document.createElement('p'); w.className='why';
+  w.textContent = view==='det' ? 'The single deterministic ICON run, and each hydrological model driven by it.'
+    : view==='max' ? 'One whole member: the one with the most rain over the basins of the map in the 90 hours'+(ic&&ic.member ? ' (member '+ic.member+', '+ic.member_mm+' mm on average)' : '')+'. Both maps show that same member: its rain and the hydrographs it gives in each model.'
+    : view==='med' ? 'Rain: in every cell the middle value of the 20 members (zero where fewer than half of them have rain). Discharge: the middle member at every time step.'
+    : 'Rain: in every cell the average of the 20 members. Discharge: the average of the members at every time step.';
+  el.appendChild(w);
+}
+function setView(v){ view=v; lsSet('fc.view',v); pick(); }
+function pick(){ stopPlay(); drawSel(); loadIcon(); drawLegendQ(); paintHydro(); drawList(); }
+function loadIcon(){
+  var k=prod();
+  if(icData[k]){ ic=icData[k]; timeline(); return; }
+  getJSON(FILES[k]).then(function(d){ d._byT={}; d.frames.forEach(function(f){ d._byT[mins(f.t1)]=f; }); icData[k]=d; if(prod()===k){ ic=d; timeline(); } })
+    .catch(function(){ ic=null; timeline(); document.getElementById('radarpanel').innerHTML='<div class="k">ICON rain</div><div class="warn">This ICON product did not load</div>'; });
+}
+function drawMet(){
+  var fr=frameAt(T), end=icEnd();
+  if(fr){ if(icLayer) icLayer.setUrl(fr.img); else icLayer=L.imageOverlay(fr.img, ic.bounds, {pane:'radar', interactive:false, className:'icon'}).addTo(map2); }
+  else if(icLayer){ map2.removeLayer(icLayer); icLayer=null; }
+  var lead=Math.round((T-T0)/60);
+  document.getElementById('ttime').textContent=fday(T)+' '+fhm(T)+(fr?'':' · no ICON forecast for this hour');
+  var bd=document.getElementById('tbadge'); bd.className='badge '+(fr?'fcb':'none'); bd.textContent=fr?'ICON +'+lead+' h':'No forecast';
+  document.getElementById('tplay').textContent=playT?'Pause':'Play';
+  document.getElementById('radarpanel').innerHTML='<div class="rh"><span class="k">Rain in the hour '+fhm(hourEnd(T)-60)+'–'+fhm(hourEnd(T))+'</span></div>'+
+    (fr ? '<div class="n">'+(isProb()? fr.max+'<small> % highest chance on the map</small>' : fr.max+'<small> mm highest on the map</small>')+'</div>' : '<div class="warn">No ICON forecast for this hour'+(end!=null && T>end ? ': the run ends '+fday(end)+' '+fhm(end) : '')+'</div>')+legend();
+  document.getElementById('metsrc').innerHTML='<span class="k">Source</span><p><b>ICON, '+esc(prodLong())+'</b><small>Israel Meteorological Service, cycle '+(ic?cyc(ic.cycle):'–')+
+    ', 2.8 km cells, hourly, 90 hours. Shown as it arrives, with no radar blended in.</small></p>';
+  document.getElementById('mhead').innerHTML=(ic ? 'Cycle <b>'+cyc(ic.cycle)+'</b> · '+esc(prodLong())+(end!=null ? ' · ends <b>'+fday(end)+' '+fhm(end)+'</b>' : '') : 'ICON did not load');
+  document.getElementById('ict').textContent=ic?cyc(ic.cycle):'–';
+}
+
+// ---------------------------------------------------------------- the time line: from the present hour, 24 h / 4 days / 7 days ahead
+var slider=document.getElementById('tslider');
+function timeline(){
+  var keep=T, was=atStart;
+  T0=Math.ceil(nowT()/10)*10; T1=T0+HZ*60-10;
+  slider.min=T0; slider.max=T1; slider.step=10;
+  T = (was || !keep || keep<T0) ? T0 : Math.min(keep,T1); slider.value=T;
+  drawTrack(); drawHz(); show();
+}
+function drawTrack(){
+  var end=icEnd(), tr=document.getElementById('ttrack'), span=(T1-T0)||1;
+  var pc = end==null ? 0 : Math.max(0, Math.min(1,(end-T0)/span))*100;
+  tr.style.background='linear-gradient(90deg,var(--fc) 0 '+pc+'%,transparent '+pc+'% 100%), repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)';
+  var tk=document.getElementById('tticks'); tk.innerHTML='';
+  function add(t,txt,cls){ var s=document.createElement('span'); s.style.left=((t-T0)/span*100)+'%'; s.textContent=txt; if(cls) s.className=cls; tk.appendChild(s); }
+  add(T0,'now','now');
+  var stepH = HZ<=24 ? 6 : 24;
+  for(var t=Math.ceil((T0+1)/(stepH*60))*stepH*60; t<=T1; t+=stepH*60){ if((t-T0)/span<.07) continue; add(t, HZ<=24 ? fhm(t) : fday(t)); }
+}
+function drawHz(){
+  var el=document.getElementById('thz'); el.innerHTML='Ahead ';
+  el.appendChild(seg([[24,'24 h'],[96,'4 days'],[168,'7 days']], HZ, function(v){ HZ=v; lsSet('fc.hz',v); stopPlay(); timeline(); drawList(); }, 'How far ahead the time line reaches'));
+}
+function show(){ drawMet(); paintHydro(); }
+function setT(v){ T=Math.max(T0,Math.min(T1,Math.round(v/10)*10)); atStart=(T===T0); slider.value=T; show(); listSoon(); }
+var listTimer=null;
+function listSoon(){ if(listTimer) return; listTimer=setTimeout(function(){ listTimer=null; drawList(); }, 250); }
+slider.addEventListener('input',function(){ stopPlay(); setT(+slider.value); });
+function stopPlay(){ if(playT){ clearTimeout(playT); playT=null; } }
+function step(){
+  var last=Math.min(T1, Math.max(T0, lastData()));
+  if(T>=last){ stopPlay(); drawMet(); return; }
+  setT(T+10); playT=setTimeout(step, 380/6/playSpeed);       // six 10-minute steps take as long as one ICON hour did
+}
+function lastData(){              // Play stops where the forecasts end, not at the empty end of the line
+  var e=icEnd()||T0; entries.forEach(function(en){ if(shown[en.model]) en.stations.forEach(function(s){ var x=s._t0+(s.n-1)*STEP; if(x>e) e=x; }); }); return e;
+}
+document.getElementById('tplay').onclick=function(){
+  if(playT){ stopPlay(); drawMet(); return; }
+  if(T>=Math.min(T1,lastData())) setT(T0);
+  playT=setTimeout(step,150); drawMet();
+};
+document.getElementById('tnow').onclick=function(){ stopPlay(); setT(T0); };
+function markSpeed(){ document.querySelectorAll('#tspeed button').forEach(function(b){ b.setAttribute('aria-pressed', String(+b.dataset.s===playSpeed)); }); }
+document.querySelectorAll('#tspeed button').forEach(function(b){ b.onclick=function(){ playSpeed=+b.dataset.s; lsSet('playSpeed',playSpeed); markSpeed(); }; });
+markSpeed();
+
+// ---------------------------------------------------------------- loading
+function loadModels(first){
+  return getJSON('forecast.json').then(function(d){
+    fc=d; prepare(); document.getElementById('built').textContent=d.built.slice(11)+' '+d.built.slice(8,10)+'/'+d.built.slice(5,7);
+    drawChips(); drawLegendQ(); drawStations(); paintHydro(); drawList();
+  }).catch(function(e){ if(first) fail('The model forecasts did not load ('+e.message+').'); });
+}
+drawSel(); drawHz();
+getJSON('geo.json').then(function(g){ geo=g; drawBackground(); timeline(); return loadModels(true); }).then(function(){ loadIcon(); })
+  .catch(function(e){ fail('The map did not load ('+e.message+').'); });
+setInterval(function(){ if(playT) return; icData={}; loadModels(false).then(function(){ loadIcon(); }); }, 5*60*1000);     // new runs and the moving "now"
+})();
+</script>
+</body>
+</html>
